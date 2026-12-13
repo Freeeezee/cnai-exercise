@@ -23,6 +23,8 @@ from pathlib import Path
 
 from werkzeuge import Werkzeug
 
+from speicher import verbindung
+
 DATEI = Path(os.environ.get("MEMORY_DATEI", "memory.json"))
 MAX_FAKTEN = 50
 MAX_LAENGE = 200
@@ -34,12 +36,26 @@ def heute_iso() -> str:
 
 def laden() -> list[dict]:
     """Alle gespeicherten Fakten, als Liste von {"fakt": ..., "erstellt": ...}."""
+
+    con = verbindung()
+
+    if con is not None:
+        return json.loads(con.get("memory") or "[]")
+
     if not DATEI.exists():
         return []
     return json.loads(DATEI.read_text(encoding="utf-8"))
 
 
 def speichern(fakten: list[dict]) -> None:
+    content = json.dumps(fakten, ensure_ascii=False, indent=1)
+
+    con = verbindung()
+
+    if con is not None:
+        con.set("memory", content)
+        return
+
     DATEI.write_text(json.dumps(fakten, ensure_ascii=False, indent=1), encoding="utf-8")
 
 

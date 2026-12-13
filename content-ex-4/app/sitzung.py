@@ -21,6 +21,8 @@ from pathlib import Path
 ORDNER = Path("sitzungen")
 MAX_NACHRICHTEN = 20  # Kurzzeit-Fenster: so viele Nachrichten sieht das Modell höchstens
 
+from speicher import verbindung
+
 
 @dataclass
 class Sitzung:
@@ -40,7 +42,7 @@ def pfad(sitzungs_id: str) -> Path:
     return ORDNER / f"{Path(sitzungs_id).name}.json"
 
 
-def speichern(sitzung: Sitzung) -> Path:
+def speichern(sitzung: Sitzung):
     """Schreibt die Sitzung als JSON nach sitzungen/<id>.json (Checkpoint)."""
     # Legt den ORDNER an, falls es ihn nicht gibt, und schreibt asdict(sitzung)
     # als JSON nach pfad(sitzung.id). ensure_ascii=False hält Umlaute lesbar.
@@ -49,18 +51,29 @@ def speichern(sitzung: Sitzung) -> Path:
     # Programm mitten im Schreiben abstürzt? Schreibt erst in eine .tmp-Datei
     # und benennt sie dann um (Path.replace).
 
+    content = json.dumps(asdict(sitzung), ensure_ascii=False)
+
+    con = verbindung()
+
+    if con is not None:
+        con.set(f"sitzung:{sitzung.id}", content)
+        return
+
     if not ORDNER.exists():
         ORDNER.mkdir()
 
     pfad(sitzung.id).write_text(json.dumps(asdict(sitzung), ensure_ascii=False), encoding="utf-8")
 
-    return pfad(sitzung.id)
-
-
 def laden(sitzungs_id: str) -> Sitzung | None:
     """Liest eine gespeicherte Sitzung. Gibt None zurück, wenn es sie nicht gibt."""
     # Gibt es pfad(sitzungs_id) nicht, gebt None zurück. Sonst JSON lesen und
     # daraus wieder eine Sitzung machen: Sitzung(**daten).
+
+    con = verbindung()
+
+    if con is not None:
+        daten = con.get(f"sitzung:{sitzungs_id}")
+        return Sitzung(**json.loads(daten)) if daten else None
 
     if not (sitzungs_pfad := pfad(sitzungs_id)).exists():
         return None

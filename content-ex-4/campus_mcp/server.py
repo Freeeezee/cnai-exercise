@@ -7,7 +7,7 @@ unser Agent, aber genauso Claude Desktop, Cursor oder der MCP Inspector.
 Transport: Streamable HTTP unter http://<host>:8000/mcp
 
 Die Daten sind ausgedacht und liegen in belegung.json und speiseplan.json.
-Buchungen landen nur im Arbeitsspeicher und sind nach einem Neustart weg.
+Buchungen liegen mit REDIS_URL in Valkey (buchung:<raum>:<datum>:<uhrzeit>), sonst im Arbeitsspeicher.
 """
 
 import json
@@ -16,6 +16,7 @@ import re
 from datetime import date, timedelta
 from pathlib import Path
 
+import redis
 from mcp.server.fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
@@ -33,8 +34,9 @@ DATUM_FEHLER = ("Fehler: '{}' ist kein gültiges Datum. Erlaubt sind JJJJ-MM-TT,
 
 # Buchungen von Studierenden: {(raum, datum, slot): name}
 buchungen: dict[tuple[str, str, str], str] = {}
+valkey = redis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True) if os.environ.get("REDIS_URL") else None
 
-mcp = FastMCP("campus", host="0.0.0.0", port=8000)
+mcp = FastMCP("campus", host="0.0.0.0", port=8000, stateless_http=True)
 
 
 def _wochentag(datum: str) -> str:
@@ -73,6 +75,9 @@ def _belegt(raum: str, datum: str) -> dict[str, str]:
     belegt = dict(plan.get(_wochentag(datum), {}))
     for (r, d, slot), name in buchungen.items():
         if r == raum and d == datum:
+            belegt[slot] = f"gebucht von {name}"
+    for slot in SLOTS if valkey else []:
+        if name := valkey.get(f"buchung:{raum}:{datum}:{slot}"):
             belegt[slot] = f"gebucht von {name}"
     return belegt
 
@@ -131,6 +136,7 @@ def raum_buchen(raum: str, datum: str, uhrzeit: str, name: str):
     name: Name der Person, die den Raum bucht
 
     Gibt eine Bestätigung zurück oder eine Fehlermeldung, die mit "Fehler:" beginnt.
+    Ist der Slot schon für denselben Namen gebucht, wird die Buchung bestätigt, ohne doppelt zu buchen.
     """
     raum = raum.strip().upper()
     if raum not in BELEGUNG["raeume"]:
@@ -150,12 +156,18 @@ def raum_buchen(raum: str, datum: str, uhrzeit: str, name: str):
 
     belegt = _belegt(raum, datum)
 
+    if belegt.get(uhrzeit) == f"gebucht von {name}":
+        return f"{raum} ist am {datum} um {uhrzeit} schon für {name} gebucht."
+
     if uhrzeit in belegt:
         frei = [s for s in SLOTS if s not in belegt]
         return (f"Fehler: {raum} ist am {datum} um {uhrzeit} belegt ({belegt[uhrzeit]}). "
                 f"Frei sind nur: {', '.join(frei) or 'keine Slots'}.")
 
-    buchungen[(raum, datum, uhrzeit)] = name
+    if valkey is None:
+        buchungen[(raum, datum, uhrzeit)] = name
+    elif not valkey.set(f"buchung:{raum}:{datum}:{uhrzeit}", name, nx=True):
+        return raum_buchen(raum, datum, uhrzeit, name)
 
     return f"{raum} wurde am {datum} um {uhrzeit} erfolgreich für {name} gebucht."
 
@@ -183,6 +195,16 @@ async def zuruecksetzen(request: Request) -> PlainTextResponse:
     """Kein Werkzeug, nur für messen.py: alle Buchungen löschen,
     damit jede Messung mit derselben Raumbelegung startet."""
     buchungen.clear()
+    for schluessel in valkey.scan_iter("buchung:*") if valkey else []:
+        valkey.delete(schluessel)
+    return PlainTextResponse("ok")
+
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request: Request) -> PlainTextResponse:
+    """Für die Probes: läuft der Server, und erreicht er Valkey? (sonst Exception → 500)"""
+    if valkey:
+        valkey.ping()
     return PlainTextResponse("ok")
 
 
